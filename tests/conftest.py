@@ -1,6 +1,6 @@
 """公共夹具：临时 SQLite、Mock 执行器工厂与双模式 TestClient。"""
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +30,14 @@ def make_settings(tmp_path: Path, mode: str, **overrides: Any) -> Settings:
 
 
 @pytest.fixture()
-def client_app(tmp_path: Path) -> TestClient:
+def client_app(tmp_path: Path) -> Iterator[TestClient]:
     settings = make_settings(tmp_path, "client")
     with TestClient(create_app(settings)) as tc:
         yield tc
 
 
 @pytest.fixture()
-def server_app(tmp_path: Path) -> TestClient:
+def server_app(tmp_path: Path) -> Iterator[TestClient]:
     settings = make_settings(tmp_path, "server")
     with TestClient(create_app(settings)) as tc:
         yield tc

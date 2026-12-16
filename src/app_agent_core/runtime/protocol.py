@@ -1,6 +1,6 @@
 """内部运行态事件与执行器 Protocol（对 api/ 屏蔽 SDK 类型）。"""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
@@ -31,13 +31,13 @@ class RuntimeEvent:
 class AgentExecutor(Protocol):
     """执行器抽象：流式执行与审批恢复；实现不得向外泄漏 SDK 类型。"""
 
-    async def run_stream(
+    def run_stream(
         self, session_id: str, run_id: str, user_input: str
     ) -> AsyncIterator[RuntimeEvent]:
         """发起一次运行并产出内部事件流（含中断时的 approval 与终态事件）。"""
         ...
 
-    async def resume_stream(
+    def resume_stream(
         self,
         session_id: str,
         run_id: str,
@@ -46,3 +46,7 @@ class AgentExecutor(Protocol):
     ) -> AsyncIterator[RuntimeEvent]:
         """按审批决策恢复暂停的运行；decisions: approval_id -> (decision, reason)。"""
         ...
+
+
+# 执行器工厂签名：settings + 工具列表 -> 执行器实例（测试可注入 Mock）
+ExecutorFactory = Callable[..., AgentExecutor]

@@ -17,6 +17,7 @@ from app_agent_core.db.migrator import run_migrations
 from app_agent_core.db.repositories import AgentRepository
 from app_agent_core.runtime.manager import RunManager
 from app_agent_core.runtime.openai_executor import OpenAIExecutor
+from app_agent_core.runtime.protocol import ExecutorFactory
 from app_agent_core.tools.registry import build_tools
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,7 @@ def default_migrations_dir() -> Path:
 def create_app(
     settings: Settings | None = None,
     *,
-    executor_factory: type | None = None,
+    executor_factory: ExecutorFactory | None = None,
     migrations_dir: Path | None = None,
 ) -> FastAPI:
     """应用工厂；executor_factory 供测试注入 Mock 执行器。"""

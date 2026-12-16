@@ -6,13 +6,13 @@ from typing import Any
 
 from agents import (
     Agent,
-    AsyncOpenAI,
     OpenAIChatCompletionsModel,
     Runner,
     RunState,
     set_tracing_disabled,
 )
 from agents.items import ItemHelpers
+from openai import AsyncOpenAI
 from openai.types.responses import ResponseTextDeltaEvent
 
 from app_agent_core.config.settings import Settings
@@ -114,7 +114,7 @@ class OpenAIExecutor:
     ) -> AsyncIterator[RuntimeEvent]:
         state = await RunState.from_string(self.agent, paused_state)
         for approval_item in state.get_interruptions():
-            approval_id = approval_item.call_id or approval_item.name
+            approval_id = approval_item.call_id or approval_item.name or "unknown"
             decision, reason = decisions.get(approval_id, ("reject", "未提供决策，默认拒绝"))
             if decision == "approve":
                 state.approve(approval_item)
