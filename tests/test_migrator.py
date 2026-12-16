@@ -28,7 +28,7 @@ def migrations_copy(tmp_path: Path) -> Path:
 
 def test_first_migration_creates_tables(db: Database) -> None:
     applied = run_migrations(db, MIGRATIONS_DIR)
-    assert applied == [1]
+    assert applied == [1, 2, 3]
     with db.connect() as conn:
         rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
@@ -38,7 +38,7 @@ def test_first_migration_creates_tables(db: Database) -> None:
 
 
 def test_repeat_migration_idempotent(db: Database) -> None:
-    assert run_migrations(db, MIGRATIONS_DIR) == [1]
+    assert run_migrations(db, MIGRATIONS_DIR) == [1, 2, 3]
     assert run_migrations(db, MIGRATIONS_DIR) == []
 
 
@@ -53,7 +53,7 @@ def test_checksum_tamper_blocks(db: Database, migrations_copy: Path) -> None:
 def test_version_gap_detected(db: Database, migrations_copy: Path) -> None:
     sqlite_dir = migrations_copy / "sqlite"
     v1 = sqlite_dir / "V1__init_agent_core.sql"
-    shutil.copyfile(v1, sqlite_dir / "V3__gap.sql")
+    shutil.copyfile(v1, sqlite_dir / "V5__gap.sql")
     with pytest.raises(MigrationError, match="跳号|连续"):
         run_migrations(db, migrations_copy)
 
@@ -71,7 +71,7 @@ def test_dialect_versions_aligned() -> None:
         return sorted(int(re.match(r"V(\d+)__", f.name).group(1)) for f in files)  # type: ignore[union-attr]
 
     assert versions("mysql") == versions("sqlite")
-    assert versions("sqlite") == [1]
+    assert versions("sqlite") == [1, 2, 3]
 
 
 def test_migration_records_utc_ms(db: Database) -> None:

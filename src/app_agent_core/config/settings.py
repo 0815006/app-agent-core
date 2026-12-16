@@ -30,6 +30,19 @@ class Settings(BaseSettings):
     max_turns: int = 20
     run_timeout_sec: int = 300
     max_tool_output_chars: int = 8000
+    max_concurrent_runs_per_user: int = 2
+    max_concurrent_runs_global: int = 8
+    max_tool_calls_per_run: int = 30
+    approval_ttl_sec: int = 900
+    event_retention_days: int = 30
+    max_events_per_run: int = 1000
+    context_window_tokens: int = 24000
+    context_summary_trigger_tokens: int = 16000
+    model_timeout_sec: int = 60
+    model_max_retries: int = 2
+    model_retry_backoff_ms: int = 500
+    tool_config_path: str = ""
+    allowed_commands: list[str] = []
 
     model_base_url: str = ""
     model_api_key: str = ""
@@ -37,6 +50,25 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _enforce_security_constraints(self) -> Self:
+        positive_fields = {
+            "max_turns": self.max_turns,
+            "run_timeout_sec": self.run_timeout_sec,
+            "max_tool_output_chars": self.max_tool_output_chars,
+            "max_concurrent_runs_per_user": self.max_concurrent_runs_per_user,
+            "max_concurrent_runs_global": self.max_concurrent_runs_global,
+            "max_tool_calls_per_run": self.max_tool_calls_per_run,
+            "approval_ttl_sec": self.approval_ttl_sec,
+            "event_retention_days": self.event_retention_days,
+            "max_events_per_run": self.max_events_per_run,
+            "context_window_tokens": self.context_window_tokens,
+            "context_summary_trigger_tokens": self.context_summary_trigger_tokens,
+            "model_timeout_sec": self.model_timeout_sec,
+        }
+        for name, value in positive_fields.items():
+            if value <= 0:
+                raise ValueError(f"{name} 必须为正整数")
+        if self.model_max_retries < 0 or self.model_retry_backoff_ms < 0:
+            raise ValueError("model_max_retries 与 model_retry_backoff_ms 不得为负数")
         # 红线：禁止默认绑定非回环地址
         if self.host != "127.0.0.1":
             raise ValueError("HOST 必须为 127.0.0.1，禁止绑定外部地址")
