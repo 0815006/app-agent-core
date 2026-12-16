@@ -42,10 +42,33 @@ def _owned_run(request: Request, run_id: str, auth: AuthContext) -> RunRecord:
     return record
 
 
-@router.get("/health", response_model=HealthResponse)
-async def health(request: Request) -> HealthResponse:
+@router.get("/health", response_model=None)
+async def health(request: Request) -> HealthResponse | JSONResponse:
     settings = request.app.state.settings
-    return HealthResponse(status="ok", runtime_mode=settings.runtime_mode, version=__version__)
+    db = request.app.state.db
+    db_ok = True
+    try:
+        with db.connect() as conn:
+            if hasattr(conn, "execute"):
+                conn.execute("SELECT 1")
+            else:
+                cur = conn.cursor()
+                cur.execute("SELECT 1")
+    except Exception:
+        db_ok = False
+    if not db_ok:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "degraded",
+                "runtime_mode": settings.runtime_mode,
+                "version": __version__,
+                "db": "degraded",
+            },
+        )
+    return HealthResponse(
+        status="ok", runtime_mode=settings.runtime_mode, version=__version__, db="ok"
+    )
 
 
 @router.post("/api/v1/sessions", response_model=SessionResponse)
@@ -77,7 +100,15 @@ async def run_stream(body: RunStreamRequest, request: Request, auth: Auth) -> St
     session = repo.get_session(body.session_id)
     if session is None or session["user_id"] != auth.user_id:
         raise HTTPException(status_code=404, detail="会话不存在或不属于当前用户")
-    record = _manager(request).start_run(body.session_id, auth.user_id, body.input)
+    manager = _manager(request)
+    lease = manager.limiter.try_acquire(auth.user_id)
+    if lease is None:
+        raise HTTPException(
+            status_code=429,
+            detail="并发运行数已达上限",
+            headers={"Retry-After": "1"},
+        )
+    record = manager.start_run(body.session_id, auth.user_id, body.input, lease=lease)
     return sse_response(_manager(request).stream_record(record))
 
 

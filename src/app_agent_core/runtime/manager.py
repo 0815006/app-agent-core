@@ -9,12 +9,14 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from app_agent_core.api.ratelimit import Lease, RunLimiter
 from app_agent_core.config.settings import Settings
 from app_agent_core.db.approval_repository import ApprovalRepository
 from app_agent_core.db.context_repository import ContextRepository
 from app_agent_core.db.repositories import AgentRepository
 from app_agent_core.db.run_event_repository import RunEventRepository
 from app_agent_core.runtime.approval import ApprovalCoordinator, ApprovalOutcome
+from app_agent_core.runtime.budget import RunBudget, RunBudgetExceeded
 from app_agent_core.runtime.context import ContextBuilder
 from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
 from app_agent_core.runtime.tool_context import (
@@ -60,6 +62,8 @@ class RunRecord:
     pending_approvals: dict[str, dict[str, Any]] = field(default_factory=dict)
     paused_state: str | None = None
     task: asyncio.Task[None] | None = None
+    lease: Lease | None = None
+    budget: RunBudget | None = None
 
 
 class RunManager:
@@ -76,6 +80,10 @@ class RunManager:
         self.approval_coordinator = ApprovalCoordinator(
             repo.db, self.approval_repo, settings.approval_ttl_sec
         )
+        self.limiter = RunLimiter(
+            per_user=settings.max_concurrent_runs_per_user,
+            global_limit=settings.max_concurrent_runs_global,
+        )
         self.context_builder = ContextBuilder(
             self.context_repo,
             context_window_tokens=settings.context_window_tokens,
@@ -85,9 +93,16 @@ class RunManager:
     def get(self, run_id: str) -> RunRecord | None:
         return self.runs.get(run_id)
 
-    def start_run(self, session_id: str, user_id: str, user_input: str) -> RunRecord:
+    def start_run(
+        self, session_id: str, user_id: str, user_input: str, lease: Lease | None = None
+    ) -> RunRecord:
         run_id = f"run_{uuid.uuid4().hex[:24]}"
         record = RunRecord(session_id=session_id, run_id=run_id, user_id=user_id)
+        record.lease = lease
+        record.budget = RunBudget(
+            max_tool_calls=self.settings.max_tool_calls_per_run,
+            timeout_sec=self.settings.run_timeout_sec,
+        )
         self.runs[run_id] = record
         self.repo.create_run(run_id, session_id, user_id)
         self.context_repo.append_message(session_id, run_id, user_id, "user", user_input)
@@ -237,6 +252,22 @@ class RunManager:
                 async for event in stream:
                     if record.cancel_event.is_set():
                         break
+                    if event.event_type == "tool_call" and record.budget is not None:
+                        try:
+                            record.budget.consume_tool_call()
+                        except RunBudgetExceeded:
+                            await self._emit(
+                                record,
+                                RuntimeEvent(
+                                    "error",
+                                    {
+                                        "code": "RUN_BUDGET_EXCEEDED",
+                                        "message": "工具调用预算耗尽",
+                                        "retryable": False,
+                                    },
+                                ),
+                            )
+                            break
                     await self._emit(record, event)
         except asyncio.CancelledError:
             record.status = "cancelled"
@@ -258,6 +289,9 @@ class RunManager:
             )
         finally:
             reset_tool_context(token)
+            if record.lease is not None:
+                record.lease.release()
+                record.lease = None
             with contextlib.suppress(Exception):
                 await stream.aclose()  # type: ignore[attr-defined]
             record.queue.put_nowait(None)

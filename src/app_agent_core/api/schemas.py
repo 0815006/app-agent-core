@@ -61,6 +61,7 @@ class HealthResponse(BaseModel):
     status: str
     runtime_mode: str
     version: str
+    db: Literal["ok", "degraded"] = "ok"
 
 
 class ResumeResponse(BaseModel):
