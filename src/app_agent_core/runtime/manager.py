@@ -10,7 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.db.context_repository import ContextRepository
 from app_agent_core.db.repositories import AgentRepository
+from app_agent_core.runtime.context import ContextBuilder
 from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
 
 
@@ -60,6 +62,12 @@ class RunManager:
         self.repo = repo
         self.executor = executor
         self.runs: dict[str, RunRecord] = {}
+        self.context_repo = ContextRepository(repo.db)
+        self.context_builder = ContextBuilder(
+            self.context_repo,
+            context_window_tokens=settings.context_window_tokens,
+            summary_trigger_tokens=settings.context_summary_trigger_tokens,
+        )
 
     def get(self, run_id: str) -> RunRecord | None:
         return self.runs.get(run_id)
@@ -69,8 +77,13 @@ class RunManager:
         record = RunRecord(session_id=session_id, run_id=run_id, user_id=user_id)
         self.runs[run_id] = record
         self.repo.create_run(run_id, session_id, user_id)
+        self.context_repo.append_message(session_id, run_id, user_id, "user", user_input)
+        context = self.context_builder.build(session_id, user_input)
         record.task = asyncio.create_task(
-            self._consume(record, self.executor.run_stream(session_id, run_id, user_input))
+            self._consume(
+                record,
+                self.executor.run_stream(session_id, run_id, user_input, context=context),
+            )
         )
         return record
 
@@ -136,11 +149,23 @@ class RunManager:
         elif event.event_type == "done":
             record.status = payload.get("status", "completed")
             self.repo.update_run_status(record.run_id, record.status)
+            self._persist_final_message(record)
         elif event.event_type == "error":
             record.status = "failed"
             self.repo.update_run_status(record.run_id, "failed")
         record.queue.put_nowait(envelope)
         return envelope
+
+    def _persist_final_message(self, record: RunRecord) -> None:
+        finals = [
+            e.payload.get("text", "")
+            for e in record.events
+            if e.event_type == "message" and e.payload.get("final")
+        ]
+        if finals:
+            self.context_repo.append_message(
+                record.session_id, record.run_id, record.user_id, "assistant", finals[-1]
+            )
 
     async def _consume(self, record: RunRecord, stream: AsyncIterator[RuntimeEvent]) -> None:
         try:

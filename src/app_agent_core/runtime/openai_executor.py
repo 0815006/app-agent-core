@@ -1,7 +1,7 @@
 """openai-agents 适配：Runner.run_streamed 事件映射与 RunState 审批恢复。"""
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
 from agents import (
@@ -16,9 +16,23 @@ from openai import AsyncOpenAI
 from openai.types.responses import ResponseTextDeltaEvent
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.runtime.context import ContextMessage
 from app_agent_core.runtime.protocol import RuntimeEvent
 
 AGENT_NAME = "app-agent-core"
+
+
+def _context_to_input(
+    context: Sequence[ContextMessage] | None, user_input: str
+) -> Any:
+    """把内部上下文消息转换为 SDK 可接受的输入列表。"""
+    if not context:
+        return user_input
+    items: list[dict[str, Any]] = []
+    for message in context:
+        if message.role_type in ("user", "assistant", "system"):
+            items.append({"role": message.role_type, "content": message.content})
+    return items or user_input
 
 
 def _build_agent(settings: Settings, tools: list[Any]) -> Agent[Any]:
@@ -98,10 +112,19 @@ class OpenAIExecutor:
             yield RuntimeEvent("done", {"status": "completed"})
 
     async def run_stream(
-        self, session_id: str, run_id: str, user_input: str
+        self,
+        session_id: str,
+        run_id: str,
+        user_input: str,
+        *,
+        context: Sequence[ContextMessage] | None = None,
     ) -> AsyncIterator[RuntimeEvent]:
         yield RuntimeEvent("thinking", {"text": "开始规划任务"})
-        result = Runner.run_streamed(self.agent, user_input, max_turns=self.settings.max_turns)
+        result = Runner.run_streamed(
+            self.agent,
+            _context_to_input(context, user_input),
+            max_turns=self.settings.max_turns,
+        )
         async for event in self._drain(result):
             yield event
 
@@ -111,7 +134,10 @@ class OpenAIExecutor:
         run_id: str,
         paused_state: str,
         decisions: dict[str, tuple[str, str]],
+        *,
+        context: Sequence[ContextMessage] | None = None,
     ) -> AsyncIterator[RuntimeEvent]:
+        _ = context  # 恢复时以 RunState 内状态为准，不重复注入历史
         state = await RunState.from_string(self.agent, paused_state)
         for approval_item in state.get_interruptions():
             approval_id = approval_item.call_id or approval_item.name or "unknown"

@@ -67,7 +67,12 @@ def scripted_executor(
             self.settings = settings
 
         async def run_stream(
-            self, session_id: str, run_id: str, user_input: str
+            self,
+            session_id: str,
+            run_id: str,
+            user_input: str,
+            *,
+            context: Any = None,
         ) -> AsyncIterator[RuntimeEvent]:
             for event in script:
                 yield event
@@ -78,6 +83,8 @@ def scripted_executor(
             run_id: str,
             paused_state: str,
             decisions: dict[str, tuple[str, str]],
+            *,
+            context: Any = None,
         ) -> AsyncIterator[RuntimeEvent]:
             approved = any(d[0] == "approve" for d in decisions.values())
             if approved:
