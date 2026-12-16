@@ -15,6 +15,9 @@ from app_agent_core.db.approval_repository import ApprovalRepository
 from app_agent_core.db.context_repository import ContextRepository
 from app_agent_core.db.repositories import AgentRepository
 from app_agent_core.db.run_event_repository import RunEventRepository
+from app_agent_core.observability.audit import AuditService
+from app_agent_core.observability.logging import log_event
+from app_agent_core.observability.metrics import MetricsRecorder
 from app_agent_core.runtime.approval import ApprovalCoordinator, ApprovalOutcome
 from app_agent_core.runtime.budget import RunBudget, RunBudgetExceeded
 from app_agent_core.runtime.context import ContextBuilder
@@ -84,6 +87,8 @@ class RunManager:
             per_user=settings.max_concurrent_runs_per_user,
             global_limit=settings.max_concurrent_runs_global,
         )
+        self.metrics = MetricsRecorder()
+        self.audit = AuditService(repo.db)
         self.context_builder = ContextBuilder(
             self.context_repo,
             context_window_tokens=settings.context_window_tokens,
@@ -105,6 +110,8 @@ class RunManager:
         )
         self.runs[run_id] = record
         self.repo.create_run(run_id, session_id, user_id)
+        self.metrics.inc_run_started()
+        log_event("run_started", user_id=user_id, session_id=session_id, run_id=run_id)
         self.context_repo.append_message(session_id, run_id, user_id, "user", user_input)
         context = self.context_builder.build(session_id, user_input)
         record.task = asyncio.create_task(
@@ -176,6 +183,10 @@ class RunManager:
 
     async def _emit(self, record: RunRecord, event: RuntimeEvent) -> Envelope:
         record.seq_no += 1
+        if event.event_type == "tool_call":
+            self.metrics.inc_tool_call()
+        elif event.event_type == "approval":
+            self.metrics.inc_approval()
         payload = dict(event.payload)
         paused_state = payload.pop("paused_state", None)
         envelope = Envelope(
@@ -200,9 +211,23 @@ class RunManager:
             record.status = payload.get("status", "completed")
             self.repo.update_run_status(record.run_id, record.status)
             self._persist_final_message(record)
+            self.metrics.inc_run_finished()
+            log_event(
+                "run_finished",
+                user_id=record.user_id,
+                run_id=record.run_id,
+                status=record.status,
+            )
         elif event.event_type == "error":
             record.status = "failed"
             self.repo.update_run_status(record.run_id, "failed")
+            self.metrics.inc_run_finished()
+            log_event(
+                "run_failed",
+                user_id=record.user_id,
+                run_id=record.run_id,
+                code=payload.get("code"),
+            )
         record.queue.put_nowait(envelope)
         return envelope
 
