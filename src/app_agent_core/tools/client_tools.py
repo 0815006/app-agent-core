@@ -8,8 +8,9 @@ from typing import Any
 from agents import function_tool
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.runtime.tool_context import current_tool_context
 from app_agent_core.tools.command_runner import CommandError, run_command
-from app_agent_core.tools.path_guard import PathGuardError, resolve_safe_path
+from app_agent_core.tools.path_guard import PathGuardError, resolve_safe_path, resolve_scoped_path
 
 # 高危命令黑名单（拦截明显危险指令；命中直接拒绝，不进入审批）
 DANGEROUS_COMMAND_RE = re.compile(
@@ -34,8 +35,12 @@ def build_client_tools(settings: Settings) -> list[Any]:
         Args:
             path: 授权目录内的文件路径（相对或绝对）。
         """
+        ctx = current_tool_context()
         try:
-            resolved = resolve_safe_path(path, settings.workspace_roots)
+            if ctx is not None:
+                resolved = resolve_scoped_path(path, settings.workspace_roots, ctx)
+            else:
+                resolved = resolve_safe_path(path, settings.workspace_roots)
         except PathGuardError as exc:
             return f"路径校验失败: {exc}"
         if not resolved.is_file():
@@ -52,8 +57,12 @@ def build_client_tools(settings: Settings) -> list[Any]:
             path: 授权目录内的目标文件路径。
             content: 待写入的文本内容。
         """
+        ctx = current_tool_context()
         try:
-            resolved = resolve_safe_path(path, settings.workspace_roots)
+            if ctx is not None:
+                resolved = resolve_scoped_path(path, settings.workspace_roots, ctx)
+            else:
+                resolved = resolve_safe_path(path, settings.workspace_roots)
         except PathGuardError as exc:
             return f"路径校验失败: {exc}"
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -101,8 +110,12 @@ def build_client_tools(settings: Settings) -> list[Any]:
         Args:
             path: 授权目录内的目标路径。
         """
+        ctx = current_tool_context()
         try:
-            resolved = resolve_safe_path(path, settings.workspace_roots)
+            if ctx is not None:
+                resolved = resolve_scoped_path(path, settings.workspace_roots, ctx)
+            else:
+                resolved = resolve_safe_path(path, settings.workspace_roots)
         except PathGuardError as exc:
             return f"路径校验失败: {exc}"
         if resolved.is_file():

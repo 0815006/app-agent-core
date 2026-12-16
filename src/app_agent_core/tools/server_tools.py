@@ -7,8 +7,9 @@ from typing import Any
 from agents import function_tool
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.runtime.tool_context import current_tool_context
 from app_agent_core.tools.http_tool import HttpEndpointConfig, call_http_endpoint
-from app_agent_core.tools.path_guard import PathGuardError, resolve_safe_path
+from app_agent_core.tools.path_guard import PathGuardError, resolve_safe_path, resolve_scoped_path
 
 
 def build_server_tools(settings: Settings) -> list[Any]:
@@ -21,8 +22,12 @@ def build_server_tools(settings: Settings) -> list[Any]:
         Args:
             path: 相对于授权工作区根的文件路径。
         """
+        ctx = current_tool_context()
         try:
-            resolved = resolve_safe_path(path, settings.workspace_roots)
+            if ctx is not None:
+                resolved = resolve_scoped_path(path, settings.workspace_roots, ctx)
+            else:
+                resolved = resolve_safe_path(path, settings.workspace_roots)
         except PathGuardError as exc:
             return f"路径校验失败: {exc}"
         if not resolved.is_file():
