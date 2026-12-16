@@ -1,0 +1,186 @@
+"""活跃 Run 注册表：seq_no 递增、事件入队、取消信号与断线恢复。"""
+
+import asyncio
+import contextlib
+import json
+import time
+import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any
+
+from app_agent_core.config.settings import Settings
+from app_agent_core.db.repositories import AgentRepository
+from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@dataclass
+class Envelope:
+    session_id: str
+    run_id: str
+    seq_no: int
+    timestamp: int
+    event_type: EventType
+    payload: dict[str, Any]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "seq_no": self.seq_no,
+            "timestamp": self.timestamp,
+            "payload": self.payload,
+        }
+
+
+@dataclass
+class RunRecord:
+    session_id: str
+    run_id: str
+    user_id: str
+    status: str = "running"
+    seq_no: int = 0
+    events: list[Envelope] = field(default_factory=list)
+    queue: asyncio.Queue[Envelope | None] = field(default_factory=asyncio.Queue)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    pending_approvals: dict[str, dict[str, Any]] = field(default_factory=dict)
+    paused_state: str | None = None
+    task: asyncio.Task[None] | None = None
+
+
+class RunManager:
+    """管理运行生命周期；事件同时入库（摘要）与内存（全量，供 SSE/resume）。"""
+
+    def __init__(self, settings: Settings, repo: AgentRepository, executor: AgentExecutor) -> None:
+        self.settings = settings
+        self.repo = repo
+        self.executor = executor
+        self.runs: dict[str, RunRecord] = {}
+
+    def get(self, run_id: str) -> RunRecord | None:
+        return self.runs.get(run_id)
+
+    def start_run(self, session_id: str, user_id: str, user_input: str) -> RunRecord:
+        run_id = f"run_{uuid.uuid4().hex[:24]}"
+        record = RunRecord(session_id=session_id, run_id=run_id, user_id=user_id)
+        self.runs[run_id] = record
+        self.repo.create_run(run_id, session_id, user_id)
+        record.task = asyncio.create_task(
+            self._consume(record, self.executor.run_stream(session_id, run_id, user_input))
+        )
+        return record
+
+    def submit_approval(
+        self, record: RunRecord, approval_id: str, decision: str, reason: str
+    ) -> bool:
+        """校验审批项存在并恢复执行；返回 False 表示 approval_id 无效。"""
+        if approval_id not in record.pending_approvals or record.status != "paused_approval":
+            return False
+        if not record.paused_state:
+            return False
+        record.pending_approvals.clear()
+        record.status = "running"
+        self.repo.update_run_status(record.run_id, "running")
+        paused_state = record.paused_state
+        record.paused_state = None
+        self.repo.save_paused_state(record.run_id, None)
+        record.task = asyncio.create_task(
+            self._consume(
+                record,
+                self.executor.resume_stream(
+                    record.session_id,
+                    record.run_id,
+                    paused_state,
+                    {approval_id: (decision, reason)},
+                ),
+            )
+        )
+        return True
+
+    def cancel(self, record: RunRecord) -> None:
+        record.cancel_event.set()
+        record.status = "cancelled"
+        self.repo.update_run_status(record.run_id, "cancelled")
+        if record.task and not record.task.done():
+            record.task.cancel()
+        record.queue.put_nowait(None)
+
+    async def _emit(self, record: RunRecord, event: RuntimeEvent) -> Envelope:
+        record.seq_no += 1
+        payload = dict(event.payload)
+        paused_state = payload.pop("paused_state", None)
+        envelope = Envelope(
+            session_id=record.session_id,
+            run_id=record.run_id,
+            seq_no=record.seq_no,
+            timestamp=_now_ms(),
+            event_type=event.event_type,
+            payload=payload,
+        )
+        record.events.append(envelope)
+        summary = json.dumps(payload, ensure_ascii=False)
+        self.repo.append_step(
+            record.run_id, envelope.seq_no, event.role_type, event.event_type, summary
+        )
+        if event.event_type == "approval":
+            record.pending_approvals[payload["approval_id"]] = payload
+            record.paused_state = paused_state
+            record.status = "paused_approval"
+            self.repo.update_run_status(record.run_id, "paused_approval")
+            if paused_state:
+                self.repo.save_paused_state(record.run_id, paused_state)
+        elif event.event_type == "done":
+            record.status = payload.get("status", "completed")
+            self.repo.update_run_status(record.run_id, record.status)
+        elif event.event_type == "error":
+            record.status = "failed"
+            self.repo.update_run_status(record.run_id, "failed")
+        record.queue.put_nowait(envelope)
+        return envelope
+
+    async def _consume(self, record: RunRecord, stream: AsyncIterator[RuntimeEvent]) -> None:
+        try:
+            async with asyncio.timeout(self.settings.run_timeout_sec):
+                async for event in stream:
+                    if record.cancel_event.is_set():
+                        break
+                    await self._emit(record, event)
+                    if record.status == "paused_approval":
+                        break
+        except asyncio.CancelledError:
+            record.status = "cancelled"
+        except TimeoutError:
+            await self._emit(
+                record,
+                RuntimeEvent(
+                    "error",
+                    {"code": "RUN_TIMEOUT", "message": "运行超时", "retryable": True},
+                ),
+            )
+        except Exception as exc:
+            await self._emit(
+                record,
+                RuntimeEvent(
+                    "error",
+                    {"code": "INTERNAL_ERROR", "message": str(exc), "retryable": False},
+                ),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await stream.aclose()  # type: ignore[attr-defined]
+            record.queue.put_nowait(None)
+
+    async def stream_record(self, record: RunRecord) -> AsyncIterator[Envelope]:
+        """订阅当前运行事件直至终态（paused_approval 也视为本次流结束）。"""
+        while True:
+            envelope = await record.queue.get()
+            if envelope is None:
+                return
+            yield envelope
+
+    def events_after(self, record: RunRecord, after_seq_no: int) -> list[Envelope]:
+        return [e for e in record.events if e.seq_no > after_seq_no]

@@ -1,0 +1,125 @@
+"""openai-agents 适配：Runner.run_streamed 事件映射与 RunState 审批恢复。"""
+
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+from agents import (
+    Agent,
+    AsyncOpenAI,
+    OpenAIChatCompletionsModel,
+    Runner,
+    RunState,
+    set_tracing_disabled,
+)
+from agents.items import ItemHelpers
+from openai.types.responses import ResponseTextDeltaEvent
+
+from app_agent_core.config.settings import Settings
+from app_agent_core.runtime.protocol import RuntimeEvent
+
+AGENT_NAME = "app-agent-core"
+
+
+def _build_agent(settings: Settings, tools: list[Any]) -> Agent[Any]:
+    """按配置装配 Agent；自定义端点走 OpenAIChatCompletionsModel。"""
+    model: Any = settings.model_name or None
+    if settings.model_base_url:
+        set_tracing_disabled(True)
+        client = AsyncOpenAI(
+            api_key=settings.model_api_key or "placeholder",
+            base_url=settings.model_base_url,
+        )
+        model = OpenAIChatCompletionsModel(
+            model=settings.model_name or "default", openai_client=client
+        )
+    return Agent(
+        name=AGENT_NAME,
+        instructions="你是通用智能体核心助手，按用户指令使用工具完成任务。",
+        model=model,
+        tools=tools,
+    )
+
+
+class OpenAIExecutor:
+    """封装 Runner.run_streamed；SDK 事件映射为内部 RuntimeEvent。"""
+
+    def __init__(self, settings: Settings, tools: list[Any] | None = None) -> None:
+        self.settings = settings
+        self.agent = _build_agent(settings, tools or [])
+
+    async def _drain(self, result: Any) -> AsyncIterator[RuntimeEvent]:
+        async for event in result.stream_events():
+            if event.type == "raw_response_event":
+                if isinstance(event.data, ResponseTextDeltaEvent) and event.data.delta:
+                    yield RuntimeEvent("message", {"text": event.data.delta})
+            elif event.type == "run_item_stream_event":
+                item = event.item
+                if item.type == "tool_call_item":
+                    raw = getattr(item, "raw_item", None)
+                    yield RuntimeEvent(
+                        "tool_call",
+                        {
+                            "tool_name": getattr(raw, "name", "unknown"),
+                            "arguments": getattr(raw, "arguments", ""),
+                        },
+                    )
+                elif item.type == "tool_call_output_item":
+                    yield RuntimeEvent(
+                        "tool_result",
+                        {"output": str(getattr(item, "output", ""))},
+                    )
+                elif item.type == "message_output_item":
+                    text = ItemHelpers.text_message_output(item)
+                    if text:
+                        yield RuntimeEvent("message", {"text": text, "final": True})
+        # 流耗尽后结算：中断 → approval；否则 done
+        interruptions = result.interruptions
+        if interruptions:
+            state = result.to_state()
+            for approval_item in interruptions:
+                approval_id = approval_item.call_id or approval_item.name
+                try:
+                    arguments = json.loads(approval_item.arguments or "{}")
+                except (TypeError, ValueError):
+                    arguments = {"raw": approval_item.arguments}
+                yield RuntimeEvent(
+                    "approval",
+                    {
+                        "approval_id": approval_id,
+                        "tool_name": approval_item.name,
+                        "arguments": arguments,
+                        "risk_level": "high",
+                        "summary": f"工具 {approval_item.name} 请求人工审批",
+                        "paused_state": state.to_string(),
+                    },
+                )
+        else:
+            yield RuntimeEvent("done", {"status": "completed"})
+
+    async def run_stream(
+        self, session_id: str, run_id: str, user_input: str
+    ) -> AsyncIterator[RuntimeEvent]:
+        yield RuntimeEvent("thinking", {"text": "开始规划任务"})
+        result = Runner.run_streamed(self.agent, user_input, max_turns=self.settings.max_turns)
+        async for event in self._drain(result):
+            yield event
+
+    async def resume_stream(
+        self,
+        session_id: str,
+        run_id: str,
+        paused_state: str,
+        decisions: dict[str, tuple[str, str]],
+    ) -> AsyncIterator[RuntimeEvent]:
+        state = await RunState.from_string(self.agent, paused_state)
+        for approval_item in state.get_interruptions():
+            approval_id = approval_item.call_id or approval_item.name
+            decision, reason = decisions.get(approval_id, ("reject", "未提供决策，默认拒绝"))
+            if decision == "approve":
+                state.approve(approval_item)
+            else:
+                state.reject(approval_item, rejection_message=reason or "用户拒绝执行")
+        result = Runner.run_streamed(self.agent, state, max_turns=self.settings.max_turns)
+        async for event in self._drain(result):
+            yield event

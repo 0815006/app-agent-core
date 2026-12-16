@@ -1,0 +1,115 @@
+"""/health、会话、流式运行、取消、审批回传与断线恢复路由。"""
+
+import uuid
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from starlette.responses import StreamingResponse
+
+from app_agent_core import __version__
+from app_agent_core.api.auth import AuthContext, require_auth
+from app_agent_core.api.schemas import (
+    ApprovalPayload,
+    ApprovalRequest,
+    HealthResponse,
+    ResumeResponse,
+    RunStreamRequest,
+    SessionCreateRequest,
+    SessionResponse,
+)
+from app_agent_core.api.sse import sse_response
+from app_agent_core.db.repositories import AgentRepository
+from app_agent_core.runtime.manager import RunManager, RunRecord
+
+router = APIRouter()
+Auth = Annotated[AuthContext, Depends(require_auth)]
+
+
+def _repo(request: Request) -> AgentRepository:
+    return request.app.state.repo
+
+
+def _manager(request: Request) -> RunManager:
+    return request.app.state.manager
+
+
+def _owned_run(request: Request, run_id: str, auth: AuthContext) -> RunRecord:
+    record = _manager(request).get(run_id)
+    if record is None or record.user_id != auth.user_id:
+        raise HTTPException(status_code=404, detail="运行不存在或不属于当前用户")
+    return record
+
+
+@router.get("/health", response_model=HealthResponse)
+async def health(request: Request) -> HealthResponse:
+    settings = request.app.state.settings
+    return HealthResponse(status="ok", runtime_mode=settings.runtime_mode, version=__version__)
+
+
+@router.post("/api/v1/sessions", response_model=SessionResponse)
+async def create_session(
+    body: SessionCreateRequest, request: Request, auth: Auth
+) -> SessionResponse:
+    repo = _repo(request)
+    settings = request.app.state.settings
+    if body.session_id:
+        existing = repo.get_session(body.session_id)
+        if existing is not None:
+            if existing["user_id"] != auth.user_id:
+                raise HTTPException(status_code=403, detail="会话不属于当前用户")
+            return SessionResponse(**existing)
+        session_id = body.session_id
+    else:
+        session_id = f"sess_{uuid.uuid4().hex[:24]}"
+    repo.create_session(
+        session_id, auth.user_id, auth.tenant_id, settings.runtime_mode, body.workspace_key
+    )
+    created = repo.get_session(session_id)
+    assert created is not None
+    return SessionResponse(**created)
+
+
+@router.post("/api/v1/runs/stream")
+async def run_stream(body: RunStreamRequest, request: Request, auth: Auth) -> StreamingResponse:
+    repo = _repo(request)
+    session = repo.get_session(body.session_id)
+    if session is None or session["user_id"] != auth.user_id:
+        raise HTTPException(status_code=404, detail="会话不存在或不属于当前用户")
+    record = _manager(request).start_run(body.session_id, auth.user_id, body.input)
+    return sse_response(_manager(request).stream_record(record))
+
+
+@router.post("/api/v1/runs/{run_id}/cancel")
+async def cancel_run(run_id: str, request: Request, auth: Auth) -> dict[str, Any]:
+    record = _owned_run(request, run_id, auth)
+    _manager(request).cancel(record)
+    return {"run_id": run_id, "status": "cancelled"}
+
+
+@router.post("/api/v1/runs/{run_id}/approval")
+async def submit_approval(
+    run_id: str, body: ApprovalRequest, request: Request, auth: Auth
+) -> StreamingResponse:
+    record = _owned_run(request, run_id, auth)
+    manager = _manager(request)
+    if not manager.submit_approval(record, body.approval_id, body.decision, body.reason):
+        raise HTTPException(status_code=409, detail="审批项不存在或运行未处于待审批状态")
+    return sse_response(manager.stream_record(record))
+
+
+@router.get("/api/v1/runs/{run_id}/resume", response_model=ResumeResponse)
+async def resume_run(
+    run_id: str, request: Request, auth: Auth, after_seq_no: int = 0
+) -> ResumeResponse:
+    record = _owned_run(request, run_id, auth)
+    return ResumeResponse(
+        run_id=record.run_id,
+        session_id=record.session_id,
+        status=record.status,
+        seq_no=record.seq_no,
+        pending_approvals=[ApprovalPayload(**p) for p in record.pending_approvals.values()],
+        events=[
+            {"event_type": e.event_type, **e.to_dict()}
+            for e in _manager(request).events_after(record, after_seq_no)
+        ],
+    )
