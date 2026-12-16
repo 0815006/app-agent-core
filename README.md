@@ -26,3 +26,17 @@ HTTP + SSE，7 类事件 `thinking / tool_call / tool_result / approval / messag
 - Linux 服务端：`bash deploy/build-core-linux.sh` → `bin/core/linux/`
 
 架构详见 [ARCHITECTURE.md](ARCHITECTURE.md)，工程规范见 [AGENTS.md](AGENTS.md)。
+
+## 功能实现阶段新增能力
+
+- **多轮上下文**：`agent_message` / `agent_context_summary` 持久化，按 token 预算自动摘要（`CONTEXT_WINDOW_TOKENS`、`CONTEXT_SUMMARY_TRIGGER_TOKENS`）。
+- **运行事件与恢复**：`agent_run_event` 完整落库，`resume?after_seq_no=` 支持重启后回放；重启时中断的 `running` 标记失败（`RUN_INTERRUPTED`），`paused_approval` 可继续审批。
+- **审批闭环**：`agent_approval` 支持多审批项、幂等、冲突 409、过期 409（`APPROVAL_TTL_SEC`）、审计留痕；全部决策集齐后恢复 SSE。
+- **执行器增强**：取消调用 `result.cancel()` 并清理；模型错误分类与有限重试（`MODEL_MAX_RETRIES`、`MODEL_RETRY_BACKOFF_MS`）；工具输出统一截断。
+- **真实工具**：server 配置化 HTTP Tool（`TOOL_CONFIG_PATH` 白名单）；client 白名单文件读写/删除与受控命令（`ALLOWED_COMMANDS`，禁 shell 元字符）；按 user/tenant/session 隔离工作区。
+- **限流与预算**：`MAX_CONCURRENT_RUNS_PER_USER`、`MAX_CONCURRENT_RUNS_GLOBAL`、`MAX_TOOL_CALLS_PER_RUN`；超限返回 429。
+- **健康检查**：`/health` 检查数据库可达性，不可达返回 503。
+- **可观测性**：结构化日志、进程内指标、审计脱敏（`api_key/token/secret/password` 等掩码为 `***`）。
+- **MCP**：`TOOL_CONFIG_PATH` 中 `mcp_servers` 配置，白名单过滤 + 审批策略，经 `Agent.mcp_servers` 装配。
+
+迁移版本：V1 初始表、V2 上下文/事件/摘要、V3 审批/工具执行/审计（MySQL 与 SQLite 同号对齐）。

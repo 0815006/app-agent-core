@@ -362,5 +362,15 @@ class RunManager:
             seq_no=self.event_repo.max_seq_no(run_id),
             paused_state=row.get("paused_state_json"),
         )
+        if record.status == "paused_approval":
+            for approval in self.approval_repo.list_pending(run_id):
+                record.pending_approvals[approval["approval_id"]] = {
+                    "approval_id": approval["approval_id"],
+                    "tool_name": approval["tool_name"],
+                    "arguments": json.loads(approval["arguments_json"]),
+                    "risk_level": approval["risk_level"],
+                    "summary": "",
+                    "expires_at": approval["expires_at"],
+                }
         self.runs[run_id] = record
         return record

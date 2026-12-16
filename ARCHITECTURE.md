@@ -53,3 +53,13 @@ app-agent-core/
 1. 搭建标准 `src/` 工程骨架、配置中心、迁移器与最小 Agent 循环 + SSE 链路。
 2. 支撑 Web 链路（`server` 模式：内部 Token 与 `user_id` 透传、沙箱隔离、取消/恢复与超时）。
 3. 支撑客户端打包（`client` 模式：一次性 Token、白名单文件与命令审批流、PyInstaller `--onedir` 验证）。
+
+## 功能实现阶段架构增量
+
+- `runtime/context.py` + `db/context_repository.py`：上下文单一事实来源，预算摘要。
+- `db/run_event_repository.py` + `runtime/recovery.py`：事件落库、重启恢复与保留清理。
+- `runtime/approval.py` + `db/approval_repository.py`：审批协调器（多审批/幂等/过期/审计）。
+- `runtime/errors.py`：模型错误分类与可重试判断；`runtime/budget.py`：工具调用/耗时预算。
+- `runtime/tool_context.py`：ContextVar 注入用户/租户/会话/运行归属，工具按隔离工作区解析路径。
+- `tools/http_tool.py` / `command_runner.py` / `config_loader.py` / `mcp_registry.py`：真实工具与配置化接入。
+- `api/ratelimit.py`：并发租约；`observability/`：日志、指标、审计、脱敏。
