@@ -34,7 +34,7 @@ def _manager(request: Request) -> RunManager:
 
 
 def _owned_run(request: Request, run_id: str, auth: AuthContext) -> RunRecord:
-    record = _manager(request).get(run_id)
+    record = _manager(request).load_record(run_id)
     if record is None or record.user_id != auth.user_id:
         raise HTTPException(status_code=404, detail="运行不存在或不属于当前用户")
     return record

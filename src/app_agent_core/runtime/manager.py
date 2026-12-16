@@ -12,6 +12,7 @@ from typing import Any
 from app_agent_core.config.settings import Settings
 from app_agent_core.db.context_repository import ContextRepository
 from app_agent_core.db.repositories import AgentRepository
+from app_agent_core.db.run_event_repository import RunEventRepository
 from app_agent_core.runtime.context import ContextBuilder
 from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
 
@@ -63,6 +64,7 @@ class RunManager:
         self.executor = executor
         self.runs: dict[str, RunRecord] = {}
         self.context_repo = ContextRepository(repo.db)
+        self.event_repo = RunEventRepository(repo.db)
         self.context_builder = ContextBuilder(
             self.context_repo,
             context_window_tokens=settings.context_window_tokens,
@@ -135,7 +137,10 @@ class RunManager:
             payload=payload,
         )
         record.events.append(envelope)
+        if len(record.events) > self.settings.max_events_per_run:
+            del record.events[: len(record.events) - self.settings.max_events_per_run]
         summary = json.dumps(payload, ensure_ascii=False)
+        self.event_repo.append(record.run_id, envelope.seq_no, event.event_type, payload)
         self.repo.append_step(
             record.run_id, envelope.seq_no, event.role_type, event.event_type, summary
         )
@@ -208,4 +213,37 @@ class RunManager:
             yield envelope
 
     def events_after(self, record: RunRecord, after_seq_no: int) -> list[Envelope]:
-        return [e for e in record.events if e.seq_no > after_seq_no]
+        cached = [e for e in record.events if e.seq_no > after_seq_no]
+        if cached:
+            return cached
+        rows = self.event_repo.list_after(record.run_id, after_seq_no)
+        return [
+            Envelope(
+                session_id=record.session_id,
+                run_id=record.run_id,
+                seq_no=int(row["seq_no"]),
+                timestamp=int(row["created_at"]),
+                event_type=row["event_type"],
+                payload=json.loads(row["payload_json"]),
+            )
+            for row in rows
+        ]
+
+    def load_record(self, run_id: str) -> RunRecord | None:
+        """从数据库恢复运行视图（供重启后 resume/approval 使用）。"""
+        existing = self.runs.get(run_id)
+        if existing is not None:
+            return existing
+        row = self.repo.get_run(run_id)
+        if row is None:
+            return None
+        record = RunRecord(
+            session_id=row["session_id"],
+            run_id=run_id,
+            user_id=row["user_id"],
+            status=row["status"],
+            seq_no=self.event_repo.max_seq_no(run_id),
+            paused_state=row.get("paused_state_json"),
+        )
+        self.runs[run_id] = record
+        return record

@@ -15,9 +15,11 @@ from app_agent_core.config.settings import Settings
 from app_agent_core.db.connection import Database
 from app_agent_core.db.migrator import run_migrations
 from app_agent_core.db.repositories import AgentRepository
+from app_agent_core.db.run_event_repository import RunEventRepository
 from app_agent_core.runtime.manager import RunManager
 from app_agent_core.runtime.openai_executor import OpenAIExecutor
 from app_agent_core.runtime.protocol import ExecutorFactory
+from app_agent_core.runtime.recovery import RunRecoveryService
 from app_agent_core.tools.registry import build_tools
 
 logger = logging.getLogger(__name__)
@@ -55,6 +57,9 @@ def create_app(
         if applied:
             logger.info("已执行迁移版本: %s", applied)
         repo = AgentRepository(db, max_content_chars=resolved.max_tool_output_chars)
+        recovery = RunRecoveryService(db, repo, RunEventRepository(db))
+        recovery.recover_on_startup()
+        recovery.purge_expired(resolved.event_retention_days)
         executor = factory(resolved, build_tools(resolved))
         manager = RunManager(resolved, repo, executor)
         app.state.settings = resolved
