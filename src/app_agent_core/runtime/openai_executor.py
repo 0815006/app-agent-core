@@ -1,6 +1,9 @@
 """openai-agents 适配：Runner.run_streamed 事件映射与 RunState 审批恢复。"""
 
+import asyncio
+import contextlib
 import json
+import time
 from collections.abc import AsyncIterator, Sequence
 from typing import Any
 
@@ -17,9 +20,17 @@ from openai.types.responses import ResponseTextDeltaEvent
 
 from app_agent_core.config.settings import Settings
 from app_agent_core.runtime.context import ContextMessage
+from app_agent_core.runtime.errors import classify_model_error
 from app_agent_core.runtime.protocol import RuntimeEvent
 
 AGENT_NAME = "app-agent-core"
+TRUNCATION_MARK = "...[truncated]"
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + TRUNCATION_MARK
 
 
 def _context_to_input(
@@ -61,32 +72,54 @@ class OpenAIExecutor:
     def __init__(self, settings: Settings, tools: list[Any] | None = None) -> None:
         self.settings = settings
         self.agent = _build_agent(settings, tools or [])
+        self._active_results: dict[str, Any] = {}
 
-    async def _drain(self, result: Any) -> AsyncIterator[RuntimeEvent]:
-        async for event in result.stream_events():
-            if event.type == "raw_response_event":
-                if isinstance(event.data, ResponseTextDeltaEvent) and event.data.delta:
-                    yield RuntimeEvent("message", {"text": event.data.delta})
-            elif event.type == "run_item_stream_event":
-                item = event.item
-                if item.type == "tool_call_item":
-                    raw = getattr(item, "raw_item", None)
-                    yield RuntimeEvent(
-                        "tool_call",
-                        {
-                            "tool_name": getattr(raw, "name", "unknown"),
-                            "arguments": getattr(raw, "arguments", ""),
-                        },
-                    )
-                elif item.type == "tool_call_output_item":
-                    yield RuntimeEvent(
-                        "tool_result",
-                        {"output": str(getattr(item, "output", ""))},
-                    )
-                elif item.type == "message_output_item":
-                    text = ItemHelpers.text_message_output(item)
-                    if text:
-                        yield RuntimeEvent("message", {"text": text, "final": True})
+    def cancel(self, run_id: str) -> None:
+        """按官方流式取消语义请求取消；实际清理由 _drain 的 finally 完成。"""
+        result = self._active_results.get(run_id)
+        if result is not None:
+            result.cancel()
+
+    async def _drain(self, result: Any, run_id: str) -> AsyncIterator[RuntimeEvent]:
+        self._active_results[run_id] = result
+        started = time.monotonic()
+        try:
+            async for event in result.stream_events():
+                if event.type == "raw_response_event":
+                    if isinstance(event.data, ResponseTextDeltaEvent) and event.data.delta:
+                        yield RuntimeEvent("message", {"text": event.data.delta})
+                elif event.type == "run_item_stream_event":
+                    item = event.item
+                    if item.type == "tool_call_item":
+                        raw = getattr(item, "raw_item", None)
+                        yield RuntimeEvent(
+                            "tool_call",
+                            {
+                                "tool_name": getattr(raw, "name", "unknown"),
+                                "arguments": getattr(raw, "arguments", ""),
+                                "call_id": getattr(raw, "call_id", None),
+                            },
+                        )
+                    elif item.type == "tool_call_output_item":
+                        output = _truncate(
+                            str(getattr(item, "output", "")), self.settings.max_tool_output_chars
+                        )
+                        yield RuntimeEvent(
+                            "tool_result",
+                            {
+                                "output": output,
+                                "is_error": False,
+                                "duration_ms": int((time.monotonic() - started) * 1000),
+                            },
+                        )
+                    elif item.type == "message_output_item":
+                        text = ItemHelpers.text_message_output(item)
+                        if text:
+                            yield RuntimeEvent("message", {"text": text, "final": True})
+        finally:
+            self._active_results.pop(run_id, None)
+            with contextlib.suppress(Exception):
+                await result.stream_events().aclose()
         # 流耗尽后结算：中断 → approval；否则 done
         interruptions = result.interruptions
         if interruptions:
@@ -120,13 +153,37 @@ class OpenAIExecutor:
         context: Sequence[ContextMessage] | None = None,
     ) -> AsyncIterator[RuntimeEvent]:
         yield RuntimeEvent("thinking", {"text": "开始规划任务"})
-        result = Runner.run_streamed(
-            self.agent,
-            _context_to_input(context, user_input),
-            max_turns=self.settings.max_turns,
-        )
-        async for event in self._drain(result):
-            yield event
+        attempts = 0
+        tool_started = False
+        while True:
+            result = Runner.run_streamed(
+                self.agent,
+                _context_to_input(context, user_input),
+                max_turns=self.settings.max_turns,
+            )
+            try:
+                async for event in self._drain(result, run_id):
+                    if event.event_type == "tool_call":
+                        tool_started = True
+                    yield event
+                return
+            except Exception as exc:
+                error = classify_model_error(exc)
+                if (
+                    error.retryable
+                    and not tool_started
+                    and attempts < self.settings.model_max_retries
+                ):
+                    attempts += 1
+                    await asyncio.sleep(
+                        self.settings.model_retry_backoff_ms * (2 ** (attempts - 1)) / 1000
+                    )
+                    continue
+                yield RuntimeEvent(
+                    "error",
+                    {"code": error.code, "message": error.message, "retryable": error.retryable},
+                )
+                return
 
     async def resume_stream(
         self,
@@ -147,5 +204,5 @@ class OpenAIExecutor:
             else:
                 state.reject(approval_item, rejection_message=reason or "用户拒绝执行")
         result = Runner.run_streamed(self.agent, state, max_turns=self.settings.max_turns)
-        async for event in self._drain(result):
+        async for event in self._drain(result, run_id):
             yield event

@@ -147,6 +147,9 @@ class RunManager:
         record.cancel_event.set()
         record.status = "cancelled"
         self.repo.update_run_status(record.run_id, "cancelled")
+        cancel_fn = getattr(self.executor, "cancel", None)
+        if callable(cancel_fn):
+            cancel_fn(record.run_id)
         if record.task and not record.task.done():
             record.task.cancel()
         record.queue.put_nowait(None)
