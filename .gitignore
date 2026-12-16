@@ -1,0 +1,26 @@
+# Python 产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# 构建产物
+bin/
+dist/
+build/
+*.spec.bak
+
+# 本地数据库与敏感配置
+*.sqlite*
+.env*
+!.env.example
+
+# 脚手架执行台账（本地过程文件）
+.sdd/
+
+# 系统杂项
+.DS_Store
+Thumbs.db
