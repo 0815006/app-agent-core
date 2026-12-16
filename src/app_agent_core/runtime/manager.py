@@ -17,6 +17,11 @@ from app_agent_core.db.run_event_repository import RunEventRepository
 from app_agent_core.runtime.approval import ApprovalCoordinator, ApprovalOutcome
 from app_agent_core.runtime.context import ContextBuilder
 from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
+from app_agent_core.runtime.tool_context import (
+    ToolContext,
+    reset_tool_context,
+    set_tool_context,
+)
 
 
 def _now_ms() -> int:
@@ -219,6 +224,14 @@ class RunManager:
         self.repo.update_run_status(record.run_id, "paused_approval")
 
     async def _consume(self, record: RunRecord, stream: AsyncIterator[RuntimeEvent]) -> None:
+        session = self.repo.get_session(record.session_id)
+        tenant_id = session["tenant_id"] if session else ""
+        workspace_key = session["workspace_key"] if session else ""
+        token = set_tool_context(
+            ToolContext(
+                record.user_id, tenant_id, record.session_id, record.run_id, workspace_key
+            )
+        )
         try:
             async with asyncio.timeout(self.settings.run_timeout_sec):
                 async for event in stream:
@@ -244,6 +257,7 @@ class RunManager:
                 ),
             )
         finally:
+            reset_tool_context(token)
             with contextlib.suppress(Exception):
                 await stream.aclose()  # type: ignore[attr-defined]
             record.queue.put_nowait(None)

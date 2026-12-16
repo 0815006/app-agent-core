@@ -2,6 +2,10 @@
 
 from collections.abc import Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app_agent_core.runtime.tool_context import ToolContext
 
 
 class PathGuardError(Exception):
@@ -29,3 +33,18 @@ def resolve_safe_path(raw_path: str, allowed_roots: Sequence[Path]) -> Path:
     if not any(resolved.is_relative_to(root) for root in roots):
         raise PathGuardError(f"路径越出授权目录白名单: {raw_path}")
     return resolved
+
+
+def resolve_scoped_path(
+    raw_path: str, allowed_roots: Sequence[Path], context: "ToolContext"
+) -> Path:
+    """按 user/tenant/session 解析隔离工作区，再执行路径守卫。"""
+    if not allowed_roots:
+        raise PathGuardError("授权目录白名单为空，拒绝一切路径访问")
+    scoped_root = (
+        Path(allowed_roots[0])
+        / context.tenant_id
+        / context.user_id
+        / context.session_id
+    )
+    return resolve_safe_path(raw_path, [scoped_root])

@@ -1,11 +1,14 @@
 """client 模式骨架工具：白名单文件读写 + 受控命令（写/删/执行强制审批）。"""
 
+import asyncio
 import re
+import shlex
 from typing import Any
 
 from agents import function_tool
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.tools.command_runner import CommandError, run_command
 from app_agent_core.tools.path_guard import PathGuardError, resolve_safe_path
 
 # 高危命令黑名单（拦截明显危险指令；命中直接拒绝，不进入审批）
@@ -71,7 +74,45 @@ def build_client_tools(settings: Settings) -> list[Any]:
             resolved = resolve_safe_path(working_dir, settings.workspace_roots)
         except PathGuardError as exc:
             return f"工作目录校验失败: {exc}"
-        # 脚手架阶段：受控执行器留待业务接入，先返回占位说明
-        return f"受控命令占位：cwd={resolved} command={command}（执行器待接入）"
+        if not settings.allowed_commands:
+            return "未配置命令白名单，命令工具已禁用"
+        try:
+            argv = shlex.split(command, posix=False)
+        except ValueError as exc:
+            return f"命令解析失败: {exc}"
+        try:
+            result = asyncio.run(
+                run_command(
+                    argv,
+                    resolved,
+                    settings.allowed_commands,
+                    timeout_sec=settings.run_timeout_sec,
+                    max_output_chars=settings.max_tool_output_chars,
+                )
+            )
+        except CommandError as exc:
+            return f"命令执行失败: {exc}"
+        return f"exit={result.exit_code}\nstdout={result.stdout}\nstderr={result.stderr}"
 
-    return [read_local_file, write_local_file, run_local_command]
+    @function_tool(needs_approval=True)
+    def delete_local_path(path: str) -> str:
+        """删除授权目录内的单个文件或空目录（需人工审批；禁止递归删除）。
+
+        Args:
+            path: 授权目录内的目标路径。
+        """
+        try:
+            resolved = resolve_safe_path(path, settings.workspace_roots)
+        except PathGuardError as exc:
+            return f"路径校验失败: {exc}"
+        if resolved.is_file():
+            resolved.unlink()
+            return f"已删除文件 {resolved}"
+        if resolved.is_dir():
+            if any(resolved.iterdir()):
+                return "目录非空，禁止递归删除"
+            resolved.rmdir()
+            return f"已删除空目录 {resolved}"
+        return f"路径不存在: {path}"
+
+    return [read_local_file, write_local_file, run_local_command, delete_local_path]

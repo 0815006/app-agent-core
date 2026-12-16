@@ -20,7 +20,9 @@ from app_agent_core.runtime.manager import RunManager
 from app_agent_core.runtime.openai_executor import OpenAIExecutor
 from app_agent_core.runtime.protocol import ExecutorFactory
 from app_agent_core.runtime.recovery import RunRecoveryService
+from app_agent_core.tools.config_loader import load_http_endpoints
 from app_agent_core.tools.registry import build_tools
+from app_agent_core.tools.server_tools import register_http_endpoints
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,10 @@ def create_app(
         recovery = RunRecoveryService(db, repo, RunEventRepository(db))
         recovery.recover_on_startup()
         recovery.purge_expired(resolved.event_retention_days)
+        if resolved.runtime_mode == "server":
+            register_http_endpoints(
+                load_http_endpoints(resolved.tool_config_path, resolved.workspace_roots)
+            )
         executor = factory(resolved, build_tools(resolved))
         manager = RunManager(resolved, repo, executor)
         app.state.settings = resolved
