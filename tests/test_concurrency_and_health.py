@@ -51,7 +51,7 @@ def test_run_stream_concurrency_429(tmp_path: Path) -> None:
     settings = make_settings(tmp_path, "client", max_concurrent_runs_per_user=1)
 
     class SlowExecutor:
-        def __init__(self, settings, tools=None):
+        def __init__(self, settings, tools=None, mcp_servers=None):
             pass
 
         async def run_stream(self, session_id, run_id, user_input, *, context=None):

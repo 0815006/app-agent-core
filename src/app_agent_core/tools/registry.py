@@ -3,10 +3,11 @@
 from typing import Any
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.tools.mcp_registry import build_mcp_servers, load_mcp_configs
 
 
-def build_tools(settings: Settings) -> list[Any]:
-    """server：沙箱只读 + 配置化 HTTP 占位；client：白名单读写 + 受控命令。"""
+def build_function_tools(settings: Settings) -> list[Any]:
+    """按模式装配内置函数工具。"""
     if settings.runtime_mode == "server":
         from app_agent_core.tools.server_tools import build_server_tools
 
@@ -14,3 +15,14 @@ def build_tools(settings: Settings) -> list[Any]:
     from app_agent_core.tools.client_tools import build_client_tools
 
     return build_client_tools(settings)
+
+
+def build_tools(settings: Settings) -> list[Any]:
+    """兼容旧调用：仅返回函数工具（MCP server 单独装配）。"""
+    return build_function_tools(settings)
+
+
+def build_mcp(settings: Settings) -> list[Any]:
+    """按配置装配 MCP server 列表（供 Agent.mcp_servers 使用）。"""
+    mcp_configs = load_mcp_configs(settings.tool_config_path, settings.workspace_roots)
+    return build_mcp_servers(mcp_configs)

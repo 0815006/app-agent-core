@@ -63,7 +63,12 @@ def scripted_executor(
     """构造按脚本吐事件的 Mock 执行器工厂（签名与 OpenAIExecutor 一致）。"""
 
     class ScriptedExecutor:
-        def __init__(self, settings: Settings, tools: list[Any] | None = None) -> None:
+        def __init__(
+            self,
+            settings: Settings,
+            tools: list[Any] | None = None,
+            mcp_servers: list[Any] | None = None,
+        ) -> None:
             self.settings = settings
 
         async def run_stream(

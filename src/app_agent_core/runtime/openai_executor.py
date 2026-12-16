@@ -46,7 +46,9 @@ def _context_to_input(
     return items or user_input
 
 
-def _build_agent(settings: Settings, tools: list[Any]) -> Agent[Any]:
+def _build_agent(
+    settings: Settings, tools: list[Any], mcp_servers: list[Any] | None = None
+) -> Agent[Any]:
     """按配置装配 Agent；自定义端点走 OpenAIChatCompletionsModel。"""
     model: Any = settings.model_name or None
     if settings.model_base_url:
@@ -63,15 +65,21 @@ def _build_agent(settings: Settings, tools: list[Any]) -> Agent[Any]:
         instructions="你是通用智能体核心助手，按用户指令使用工具完成任务。",
         model=model,
         tools=tools,
+        mcp_servers=mcp_servers or [],
     )
 
 
 class OpenAIExecutor:
     """封装 Runner.run_streamed；SDK 事件映射为内部 RuntimeEvent。"""
 
-    def __init__(self, settings: Settings, tools: list[Any] | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        tools: list[Any] | None = None,
+        mcp_servers: list[Any] | None = None,
+    ) -> None:
         self.settings = settings
-        self.agent = _build_agent(settings, tools or [])
+        self.agent = _build_agent(settings, tools or [], mcp_servers)
         self._active_results: dict[str, Any] = {}
 
     def cancel(self, run_id: str) -> None:
