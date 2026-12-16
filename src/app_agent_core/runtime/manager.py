@@ -10,9 +10,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.db.approval_repository import ApprovalRepository
 from app_agent_core.db.context_repository import ContextRepository
 from app_agent_core.db.repositories import AgentRepository
 from app_agent_core.db.run_event_repository import RunEventRepository
+from app_agent_core.runtime.approval import ApprovalCoordinator, ApprovalOutcome
 from app_agent_core.runtime.context import ContextBuilder
 from app_agent_core.runtime.protocol import AgentExecutor, EventType, RuntimeEvent
 
@@ -65,6 +67,10 @@ class RunManager:
         self.runs: dict[str, RunRecord] = {}
         self.context_repo = ContextRepository(repo.db)
         self.event_repo = RunEventRepository(repo.db)
+        self.approval_repo = ApprovalRepository(repo.db)
+        self.approval_coordinator = ApprovalCoordinator(
+            repo.db, self.approval_repo, settings.approval_ttl_sec
+        )
         self.context_builder = ContextBuilder(
             self.context_repo,
             context_window_tokens=settings.context_window_tokens,
@@ -91,12 +97,28 @@ class RunManager:
 
     def submit_approval(
         self, record: RunRecord, approval_id: str, decision: str, reason: str
-    ) -> bool:
-        """校验审批项存在并恢复执行；返回 False 表示 approval_id 无效。"""
-        if approval_id not in record.pending_approvals or record.status != "paused_approval":
-            return False
+    ) -> ApprovalOutcome:
+        """提交审批决策；全部集齐后恢复执行。"""
+        if record.status not in ("paused_approval", "running"):
+            row = self.approval_repo.get(approval_id)
+            if row is not None and row["status"] in ("approved", "rejected"):
+                expected = "approve" if row["status"] == "approved" else "reject"
+                if decision == expected:
+                    return ApprovalOutcome("idempotent")
+                return ApprovalOutcome("conflict")
+        outcome = self.approval_coordinator.submit(
+            record.user_id, record.run_id, approval_id, decision, reason
+        )
+        if outcome.kind == "expired":
+            record.status = "failed"
+            self.repo.update_run_status(record.run_id, "failed")
+            record.pending_approvals.clear()
+            record.queue.put_nowait(None)
+            return outcome
+        if outcome.kind != "resume":
+            return outcome
         if not record.paused_state:
-            return False
+            return ApprovalOutcome("not_found")
         record.pending_approvals.clear()
         record.status = "running"
         self.repo.update_run_status(record.run_id, "running")
@@ -110,11 +132,16 @@ class RunManager:
                     record.session_id,
                     record.run_id,
                     paused_state,
-                    {approval_id: (decision, reason)},
+                    outcome.decisions or {},
                 ),
             )
         )
-        return True
+        return outcome
+
+    def _close_stream_if_terminal(self, record: RunRecord) -> None:
+        """运行已终态（如恢复后立即完成）时，确保订阅者能收到结束信号。"""
+        if record.status in ("completed", "failed", "cancelled"):
+            record.queue.put_nowait(None)
 
     def cancel(self, record: RunRecord) -> None:
         record.cancel_event.set()
@@ -145,12 +172,7 @@ class RunManager:
             record.run_id, envelope.seq_no, event.role_type, event.event_type, summary
         )
         if event.event_type == "approval":
-            record.pending_approvals[payload["approval_id"]] = payload
-            record.paused_state = paused_state
-            record.status = "paused_approval"
-            self.repo.update_run_status(record.run_id, "paused_approval")
-            if paused_state:
-                self.repo.save_paused_state(record.run_id, paused_state)
+            self._register_approval(record, envelope.payload, paused_state)
         elif event.event_type == "done":
             record.status = payload.get("status", "completed")
             self.repo.update_run_status(record.run_id, record.status)
@@ -172,6 +194,27 @@ class RunManager:
                 record.session_id, record.run_id, record.user_id, "assistant", finals[-1]
             )
 
+    def _register_approval(
+        self, record: RunRecord, payload: dict[str, Any], paused_state: str | None
+    ) -> None:
+        approval_id = payload["approval_id"]
+        expires_at = self.approval_coordinator.register(
+            approval_id,
+            record.run_id,
+            record.session_id,
+            record.user_id,
+            payload.get("tool_name", "unknown"),
+            payload.get("arguments", {}),
+            payload.get("risk_level", "high"),
+        )
+        payload["expires_at"] = expires_at
+        record.pending_approvals[approval_id] = payload
+        if paused_state:
+            record.paused_state = paused_state
+            self.repo.save_paused_state(record.run_id, paused_state)
+        record.status = "paused_approval"
+        self.repo.update_run_status(record.run_id, "paused_approval")
+
     async def _consume(self, record: RunRecord, stream: AsyncIterator[RuntimeEvent]) -> None:
         try:
             async with asyncio.timeout(self.settings.run_timeout_sec):
@@ -179,8 +222,6 @@ class RunManager:
                     if record.cancel_event.is_set():
                         break
                     await self._emit(record, event)
-                    if record.status == "paused_approval":
-                        break
         except asyncio.CancelledError:
             record.status = "cancelled"
         except TimeoutError:

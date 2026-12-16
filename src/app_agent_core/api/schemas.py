@@ -29,6 +29,7 @@ class ApprovalPayload(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
     risk_level: Literal["high", "medium"] = "high"
     summary: str = ""
+    expires_at: int | None = None
 
 
 class SessionCreateRequest(BaseModel):

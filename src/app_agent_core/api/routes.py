@@ -1,9 +1,11 @@
 """/health、会话、流式运行、取消、审批回传与断线恢复路由。"""
 
 import uuid
+from collections.abc import AsyncIterator
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
 from starlette.responses import StreamingResponse
 
 from app_agent_core import __version__
@@ -86,15 +88,40 @@ async def cancel_run(run_id: str, request: Request, auth: Auth) -> dict[str, Any
     return {"run_id": run_id, "status": "cancelled"}
 
 
-@router.post("/api/v1/runs/{run_id}/approval")
+@router.post("/api/v1/runs/{run_id}/approval", response_model=None)
 async def submit_approval(
     run_id: str, body: ApprovalRequest, request: Request, auth: Auth
-) -> StreamingResponse:
+) -> StreamingResponse | JSONResponse:
     record = _owned_run(request, run_id, auth)
     manager = _manager(request)
-    if not manager.submit_approval(record, body.approval_id, body.decision, body.reason):
-        raise HTTPException(status_code=409, detail="审批项不存在或运行未处于待审批状态")
-    return sse_response(manager.stream_record(record))
+    outcome = manager.submit_approval(record, body.approval_id, body.decision, body.reason)
+    if outcome.kind in ("not_found", "conflict", "expired"):
+        detail = {
+            "not_found": "审批项不存在或运行未处于待审批状态",
+            "conflict": "同一审批项存在冲突决策",
+            "expired": "审批已过期",
+        }[outcome.kind]
+        raise HTTPException(status_code=409, detail=detail)
+    if outcome.kind == "pending":
+        return JSONResponse(
+            status_code=202,
+            content={
+                "run_id": run_id,
+                "status": "paused_approval",
+                "pending_approval_ids": outcome.pending_approval_ids or [],
+            },
+        )
+    return sse_response(_approval_stream(manager, record, outcome))
+
+
+async def _approval_stream(
+    manager: RunManager, record: RunRecord, outcome: Any
+) -> AsyncIterator[Any]:
+    if outcome.kind == "idempotent":
+        return
+    manager._close_stream_if_terminal(record)
+    async for envelope in manager.stream_record(record):
+        yield envelope
 
 
 @router.get("/api/v1/runs/{run_id}/resume", response_model=ResumeResponse)
