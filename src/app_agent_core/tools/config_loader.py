@@ -33,6 +33,7 @@ def load_http_endpoints(
             headers_env=item.get("headers_env", {}),
             timeout_sec=int(item.get("timeout_sec", 10)),
             max_response_chars=int(item.get("max_response_chars", 8000)),
+            forward_context_headers=bool(item.get("forward_context_headers", False)),
         )
         endpoints[config.key] = config
     return endpoints

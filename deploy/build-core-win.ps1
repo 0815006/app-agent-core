@@ -33,4 +33,9 @@ Copy-Item -Recurse -Force `
     (Join-Path $ProjectRoot "migrations") `
     (Join-Path $OutDir "app-agent-core/migrations")
 
+# Skill 资源随执行目录分发，冻结态由可执行文件同级 skills/ 自动发现
+$SkillOutDir = Join-Path $OutDir "app-agent-core/skills"
+New-Item -ItemType Directory -Force -Path $SkillOutDir | Out-Null
+Copy-Item -Path (Join-Path $ProjectRoot "skills/*") -Destination $SkillOutDir -Recurse -Force
+
 Write-Output "打包完成: $OutDir/app-agent-core/app-agent-core.exe"

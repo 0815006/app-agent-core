@@ -3,6 +3,7 @@
 from typing import Any
 
 from app_agent_core.config.settings import Settings
+from app_agent_core.skills.registry import build_skill_tools
 from app_agent_core.tools.mcp_registry import build_mcp_servers, load_mcp_configs
 
 
@@ -11,10 +12,12 @@ def build_function_tools(settings: Settings) -> list[Any]:
     if settings.runtime_mode == "server":
         from app_agent_core.tools.server_tools import build_server_tools
 
-        return build_server_tools(settings)
-    from app_agent_core.tools.client_tools import build_client_tools
+        mode_tools = build_server_tools(settings)
+    else:
+        from app_agent_core.tools.client_tools import build_client_tools
 
-    return build_client_tools(settings)
+        mode_tools = build_client_tools(settings)
+    return [*mode_tools, *build_skill_tools(settings)]
 
 
 def build_tools(settings: Settings) -> list[Any]:

@@ -24,6 +24,14 @@ HTTP + SSE，7 类事件 `thinking / tool_call / tool_result / approval / messag
 
 - Windows 客户端：`powershell -File deploy/build-core-win.ps1` → `bin/core/win/app-agent-core/`
 - Linux 服务端：`bash deploy/build-core-linux.sh` → `bin/core/linux/`
+- 两个产物都会把源码目录 `skills/` 复制到执行目录同级；开发态自动读取工程 `skills/`，冻结态自动读取可执行文件同级 `skills/`，也可通过 `SKILLS_DIR` 显式覆盖。
+- 当前内置 `skills/monitoring-expert/`，包含容量规划、性能分析、监控告警等只读参考资料。
+
+## Skill 与业务工具
+
+- core 只提供通用 `list_skills` / `read_skill` 能力，不内置任何容量业务逻辑。
+- 业务文件通过配置化 HTTP Tool 读取；`TOOL_CONFIG_PATH` 指向 JSON 白名单配置，`forward_context_headers=true` 时自动透传 `X-User-Id`、`X-Tenant-Id`、`X-Session-Id`、`X-Run-Id`。
+- HTTP 鉴权 Header 由 `headers_env` 映射到环境变量，密钥只存在运行环境，不写入源码或日志。
 
 架构详见 [ARCHITECTURE.md](ARCHITECTURE.md)，工程规范见 [AGENTS.md](AGENTS.md)。
 

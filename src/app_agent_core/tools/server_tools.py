@@ -50,8 +50,20 @@ def build_server_tools(settings: Settings) -> list[Any]:
             payload = json.loads(payload_json or "{}")
         except ValueError:
             return "payload_json 不是合法 JSON"
+        context_headers: dict[str, str] = {}
+        if config.forward_context_headers:
+            ctx = current_tool_context()
+            if ctx is not None:
+                context_headers = {
+                    "X-User-Id": ctx.user_id,
+                    "X-Tenant-Id": ctx.tenant_id,
+                    "X-Session-Id": ctx.session_id,
+                    "X-Run-Id": ctx.run_id,
+                }
         try:
-            return asyncio.run(call_http_endpoint(config, payload))
+            return asyncio.run(
+                call_http_endpoint(config, payload, context_headers=context_headers)
+            )
         except Exception as exc:
             return f"HTTP 调用失败: {exc}"
 

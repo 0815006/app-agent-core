@@ -31,11 +31,13 @@ app-agent-core/
 ├── migrations/
 │   ├── mysql/              # V1__init_agent_core.sql ...
 │   └── sqlite/             # V1__init_agent_core.sql ...（与 mysql 同号对齐）
+├── skills/                 # 随执行目录分发的只读 Skill 资料
 ├── src/
 │   └── app_agent_core/
 │       ├── main.py         # 应用启动入口与生命周期管理
 │       ├── api/            # FastAPI 路由、内部 Token 鉴权与 SSE 事件契约
 │       ├── runtime/        # openai-agents 适配层：执行、流式事件映射、取消与超时
+│       ├── skills/         # Skill 发现、只读引用校验与工具注册
 │       ├── tools/          # 工具注册中心：server/client 模式装配与配置化业务工具接入
 │       ├── db/             # connection.py（连接池/WAL）与 migrator.py（schema_migrations）
 │       └── config/         # 模式、模型配置、白名单、预算与步数限制
@@ -61,5 +63,6 @@ app-agent-core/
 - `runtime/approval.py` + `db/approval_repository.py`：审批协调器（多审批/幂等/过期/审计）。
 - `runtime/errors.py`：模型错误分类与可重试判断；`runtime/budget.py`：工具调用/耗时预算。
 - `runtime/tool_context.py`：ContextVar 注入用户/租户/会话/运行归属，工具按隔离工作区解析路径。
-- `tools/http_tool.py` / `command_runner.py` / `config_loader.py` / `mcp_registry.py`：真实工具与配置化接入。
+- `skills/registry.py`：开发态读取工程 `skills/`，冻结态读取可执行文件同级 `skills/`，支持 `SKILLS_DIR` 覆盖；只允许读取 Skill 根目录内文件。
+- `tools/http_tool.py` / `command_runner.py` / `config_loader.py` / `mcp_registry.py`：真实工具与配置化接入；业务文件由业务后台持有，HTTP Tool 可透传用户、租户、会话与运行上下文，core 不直接读取业务存储。
 - `api/ratelimit.py`：并发租约；`observability/`：日志、指标、审计、脱敏。

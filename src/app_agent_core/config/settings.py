@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     agent_core_token: str = ""
 
     workspace_roots: list[Path] = []
+    skills_dir: Path | None = None
     max_turns: int = 20
     run_timeout_sec: int = 300
     max_tool_output_chars: int = 8000

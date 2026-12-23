@@ -16,5 +16,8 @@ uv export --frozen --extra server --no-dev --no-emit-project -o "$OUT_DIR/requir
 uv build --wheel --out-dir "$OUT_DIR"
 # 迁移脚本随部署包分发
 cp -r "$PROJECT_ROOT/migrations" "$OUT_DIR/migrations"
+# Skill 资源随部署执行目录分发
+mkdir -p "$OUT_DIR/skills"
+cp -R "$PROJECT_ROOT/skills/." "$OUT_DIR/skills"
 
 echo "服务端部署产物已输出: $OUT_DIR"

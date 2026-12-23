@@ -81,6 +81,35 @@ async def test_http_endpoint_allowlist_and_mock() -> None:
     assert json.loads(result)["ok"] is True
 
 
+async def test_http_endpoint_forwards_env_and_runtime_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TEST_INTERNAL_TOKEN", "secret-token")
+    config = HttpEndpointConfig(
+        key="caption_file_content",
+        method="GET",
+        url="https://example.invalid/internal/file",
+        headers_env={"X-Internal-Token": "TEST_INTERNAL_TOKEN"},
+        forward_context_headers=True,
+    )
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.update({key.lower(): value for key, value in request.headers.items()})
+        return httpx.Response(200, json={"text": "ok"})
+
+    result = await call_http_endpoint(
+        config,
+        {"file_id": 9},
+        transport=httpx.MockTransport(handler),
+        context_headers={"X-User-Id": "7", "X-Tenant-Id": "default"},
+    )
+    assert json.loads(result)["text"] == "ok"
+    assert captured["x-internal-token"] == "secret-token"
+    assert captured["x-user-id"] == "7"
+    assert captured["x-tenant-id"] == "default"
+
+
 async def test_http_unknown_endpoint_rejected() -> None:
     with pytest.raises(ValueError):
         await call_http_endpoint(None, {})

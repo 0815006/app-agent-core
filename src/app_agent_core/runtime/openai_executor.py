@@ -62,7 +62,12 @@ def _build_agent(
         )
     return Agent(
         name=AGENT_NAME,
-        instructions="你是通用智能体核心助手，按用户指令使用工具完成任务。",
+        instructions=(
+            "你是通用智能体核心助手，按用户指令使用工具完成任务。"
+            "开始任务前先调用 list_skills 查看可用技能；存在适用技能时，"
+            "调用 read_skill 阅读 SKILL.md，并按需读取 references 中的参考资料。"
+            "涉及业务文件时必须通过已配置的业务工具读取，不得猜测文件正文。"
+        ),
         model=model,
         tools=tools,
         mcp_servers=mcp_servers or [],
